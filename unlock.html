@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Unlock thumb guides</title>
+<style>
+:root { --bg:#F9F6F1; --card:#FFFFFF; --ink:#301C18; --muted:#694137; --line:#E6DDD0; --accent:#66033C; --on-accent:#FFFFFF; --err:#A3122B; --ok:#0E6B3F; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#16100E; --card:#211816; --ink:#F9F6F1; --muted:#D9C9AE; --line:#3A2C28; --accent:#FECCF1; --on-accent:#301C18; --err:#FF8FA3; --ok:#7FD8A8; }
+}
+* { box-sizing:border-box; margin:0; }
+html, body { min-height:100%; }
+body { background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; display:grid; place-items:center; padding:24px 16px; }
+.card { width:100%; max-width:420px; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:28px; }
+h1 { font-size:24px; font-weight:600; margin-bottom:6px; }
+.lead { color:var(--muted); font-size:15px; margin-bottom:20px; }
+.step { font-size:14px; color:var(--muted); margin:0 0 6px; }
+.drop { display:block; border:1.5px dashed var(--line); border-radius:12px; padding:16px; text-align:center; cursor:pointer; margin-bottom:16px; }
+.drop.over { border-color:var(--accent); }
+.drop strong { display:block; font-weight:600; }
+.drop span { font-size:14px; color:var(--muted); word-break:break-all; }
+.drop input { position:absolute; width:1px; height:1px; opacity:0; }
+.pw { width:100%; font:inherit; color:var(--ink); background:transparent; border:1px solid var(--line); border-radius:10px; padding:11px 12px; }
+.pw:focus, .drop:focus-within { outline:2px solid var(--accent); outline-offset:1px; }
+button { width:100%; margin-top:14px; padding:12px; font:inherit; font-weight:600; border:0; border-radius:10px; background:var(--accent); color:var(--on-accent); cursor:pointer; }
+button:disabled { opacity:.6; cursor:progress; }
+.msg { min-height:22px; margin-top:12px; font-size:14px; color:var(--muted); }
+.msg.err { color:var(--err); }
+.msg.ok { color:var(--ok); }
+.msg a { color:inherit; }
+</style>
+</head>
+<body>
+<form class="card" id="form">
+  <h1>Unlock thumb guides</h1>
+  <p class="lead">Works offline. Nothing leaves your computer.</p>
+  <p class="step">1. Choose the locked file</p>
+  <label class="drop" id="drop">
+    <input id="file" type="file" accept=".locked">
+    <strong>thumb-guides.locked</strong>
+    <span id="fname">Click to choose it, or drop it here</span>
+  </label>
+  <label class="step" for="pw">2. Type the password</label>
+  <input class="pw" id="pw" type="password" autocomplete="off" required>
+  <button id="go" type="submit">Unlock</button>
+  <p class="msg" id="msg" role="status" aria-live="polite"></p>
+</form>
+<script>
+// Format: OpenSSL "enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256" (Salted__ + 8-byte salt + ciphertext).
+const ITER = 600000;
+const $ = (id) => document.getElementById(id);
+let chosen = null, url = null;
+
+function say(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'msg' + (kind ? ' ' + kind : ''); }
+function pick(f) { if (!f) return; chosen = f; $('fname').textContent = f.name + ' · ' + (f.size / 1e6).toFixed(1) + ' MB'; say(''); }
+
+async function unlock(bytes, password) {
+  if (bytes.length < 32 || new TextDecoder().decode(bytes.subarray(0, 8)) !== 'Salted__') throw new Error('notlocked');
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes.subarray(8, 16), iterations: ITER }, base, 384));
+  const key = await crypto.subtle.importKey('raw', bits.subarray(0, 32), 'AES-CBC', false, ['decrypt']);
+  let out;
+  try { out = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: bits.subarray(32, 48) }, key, bytes.subarray(16))); }
+  catch (e) { throw new Error('password'); }
+  if (!(out[0] === 0x50 && out[1] === 0x4B && out[2] === 3 && out[3] === 4)) throw new Error('password');
+  return out;
+}
+
+function save() { const a = document.createElement('a'); a.href = url; a.download = 'thumb-guides.zip'; document.body.appendChild(a); a.click(); a.remove(); }
+
+$('file').addEventListener('change', (e) => pick(e.target.files[0]));
+const drop = $('drop');
+['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', (e) => pick(e.dataTransfer.files[0]));
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!window.crypto || !crypto.subtle) { say('This browser can’t unlock it. Try a recent Chrome, Safari, Edge or Firefox.', 'err'); return; }
+  if (!chosen) { say('Choose thumb-guides.locked first.', 'err'); return; }
+  const pw = $('pw').value; if (!pw) return;
+  $('go').disabled = true; say('Unlocking…');
+  try {
+    const zip = await unlock(new Uint8Array(await chosen.arrayBuffer()), pw);
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
+    save();
+    $('pw').value = '';
+    const m = $('msg'); m.className = 'msg ok';
+    m.textContent = 'Unlocked. thumb-guides.zip is downloading. Unzip it and open the .html file inside. ';
+    const again = document.createElement('a'); again.href = '#'; again.textContent = 'Download again';
+    again.addEventListener('click', (ev) => { ev.preventDefault(); save(); }); m.appendChild(again);
+  } catch (err) {
+    say(err.message === 'notlocked' ? 'That isn’t the locked file. Choose thumb-guides.locked.' : 'That password doesn’t match.', 'err');
+    $('pw').select();
+  }
+  $('go').disabled = false;
+});
+</script>
+</body>
+</html>
